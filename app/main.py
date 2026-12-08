@@ -55,3 +55,6 @@ def download(token:str):
 @app.post('/save-b64',dependencies=[Depends(auth)])
 def legacy():
     raise HTTPException(410,'Rota de gravacao arbitraria desativada; usar /gerar-docx-url')
+
+from app.mcp_adapter import router as mcp_router
+app.include_router(mcp_router)
