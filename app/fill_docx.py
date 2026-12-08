@@ -1,65 +1,57 @@
 import re, unicodedata
-from typing import Dict, List, Tuple
 from docx import Document
 from docx.shared import Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-def _norm(s: str) -> str:
-    s = unicodedata.normalize('NFKC', s or '')
-    s = s.replace('\xa0', ' ')
-    s = re.sub(r'\s+', ' ', s).strip().lower()
-    s = s.replace('→','->').replace(' / ','/')
-    return s
 
-def _format_cell(cell):
-    text = cell.text
-    cell.text = ''
-    p = cell.paragraphs[0] if cell.paragraphs else cell.add_paragraph()
-    run = p.add_run(text)
-    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    rf = run.font
-    rf.name = 'Arial'
-    rf.size = Pt(9)
-    rf.color.rgb = RGBColor(0,0,0)
+def _norm(s):
+    s = unicodedata.normalize('NFKC', s or '').replace('\xa0', ' ')
+    return re.sub(r'\s*/\s*', '/', re.sub(r'\s+', ' ', s).strip().lower()).replace('→','->')
 
-def _list_to_map(pairs: List[dict]) -> Dict[str,str]:
+
+def _map(pairs):
     out = {}
     for p in pairs:
-        out[_norm(p['item'])] = p['descricao']
+        k = _norm(p['item'])
+        if k in out: raise ValueError(f'Item duplicado: {k}')
+        if not p['descricao'].strip(): raise ValueError(f'Descricao vazia: {k}')
+        out[k] = p['descricao']
     return out
 
-def fill_docx(template_path: str, t3_pairs: List[dict], t4_pairs: List[dict]) -> Tuple[Document, dict]:
-    doc = Document(template_path)
-    t3 = _list_to_map(t3_pairs)
-    t4 = _list_to_map(t4_pairs)
-    report = {'tabela3': {'preenchidos': [], 'nao_encontrados': []}, 'tabela4': {'preenchidos': [], 'nao_encontrados': []}}
 
-    def try_fill(table, mapa, bucket):
-        max_cols = max(len(r.cells) for r in table.rows)
-        if max_cols < 3:
-            return 0
-        hits = 0
-        seen = set()
-        for r in table.rows:
-            if len(r.cells) < 3: continue
-            label_raw = r.cells[1].text
-            key = _norm(label_raw)
-            if key in mapa:
-                r.cells[2].text = mapa[key]
-                _format_cell(r.cells[2])
-                report[bucket]['preenchidos'].append(label_raw.strip())
-                hits += 1
-                seen.add(key)
-        for k in mapa.keys():
-            if k not in seen:
-                report[bucket]['nao_encontrados'].append(k)
-        return hits
-    t3h = t4h = 0
-    for table in doc.tables:
-        if t3h == 0:
-            t3h = try_fill(table, t3, 'tabela3')
-        if t4h == 0:
-            t4h = try_fill(table, t4, 'tabela4')
-        if t3h and t4h:
-            break
-    return doc, report
+def _table(doc, count):
+    matches = [t for t in doc.tables if len(t.rows)==count+1 and len(t.rows[0].cells)==3 and _norm(t.rows[0].cells[1].text)=='item obrigatório' and _norm(t.rows[0].cells[2].text)=='descrição prática']
+    if len(matches)!=1: raise ValueError(f'Tabela oficial de {count} itens nao identificada inequivocamente')
+    return matches[0]
+
+
+def _format_cell(cell, text, label):
+    cell.text = ''
+    p = cell.paragraphs[0]
+    p.clear()
+    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    # Preserve literal text; apply emphasis to fixed warning and explicit Markdown bold only.
+    warning = r'Siga corretamente o modo de usar\. Não desaparecendo os sintomas, procure orientação de um profissional de saúde\.?'
+    pattern = r'(\*\*[^*]+\*\*|' + warning + r')' if 'advertências' == _norm(label) else r'(\*\*[^*]+\*\*)'
+    for part in re.split(pattern,text,flags=re.IGNORECASE):
+        if not part: continue
+        marked=part.startswith('**') and part.endswith('**')
+        run=p.add_run(part[2:-2] if marked else part)
+        run.font.name='Arial'; run.font.size=Pt(9); run.font.color.rgb=RGBColor(0,0,0)
+        if marked or (_norm(label)=='advertências' and re.fullmatch(warning,part,re.IGNORECASE)): run.bold=True
+
+
+def fill_docx(template_path,t3_pairs,t4_pairs):
+    doc=Document(template_path)
+    report={}
+    for name,count,pairs in [('tabela3',22,t3_pairs),('tabela4',6,t4_pairs)]:
+        t=_table(doc,count); data=_map(pairs)
+        rows={_norm(r.cells[1].text):r for r in t.rows[1:]}
+        if len(rows)!=count: raise ValueError(f'Rotulos duplicados no modelo: {name}')
+        missing=set(rows)-set(data); unknown=set(data)-set(rows)
+        if missing or unknown: raise ValueError(f'{name}: ausentes={sorted(missing)}; desconhecidos={sorted(unknown)}')
+        report[name]={'preenchidos':[],'nao_encontrados':[]}
+        for k,r in rows.items():
+            label=r.cells[1].text.strip(); _format_cell(r.cells[2],data[k],label)
+            report[name]['preenchidos'].append(label)
+    return doc,report
